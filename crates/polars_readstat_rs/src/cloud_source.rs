@@ -30,8 +30,11 @@ use object_store::path::Path as ObjectPath;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
 use std::io::{Error as IoError, ErrorKind, Read, Result as IoResult, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::collections::VecDeque;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::runtime::Runtime;
+use tokio::task::JoinHandle;
 use url::Url;
 
 /// One background runtime, shared by every `ObjectStoreSource` in the
@@ -62,6 +65,115 @@ pub struct ObjectStoreSource {
     store: Arc<dyn ObjectStore>,
     meta: ObjectMeta,
     stats: Arc<FetchStats>,
+    prefetched: Arc<PrefetchCache>,
+}
+
+/// Most bytes [`PrefetchCache`] has fetched or is fetching, not yet taken by a reader.
+/// Prefetches past it wait their turn.
+const MAX_PREFETCH_BYTES: u64 = 256 << 20;
+/// Most prefetches [`PrefetchCache`] has started and not yet handed to a reader. Each is
+/// at most [`MAX_PARTS`] range requests, so this also bounds requests in flight.
+const MAX_PREFETCH_FETCHES: usize = 16;
+
+type Fetch = JoinHandle<IoResult<Vec<u8>>>;
+
+/// Ranges asked for by [`ReadSource::prefetch`], waiting for the
+/// [`ReadSource::open_range_reader`] call that takes them. Fetches start in the order asked,
+/// while the fetches started and not yet taken stay within `max_fetches` and their bytes
+/// within `max_bytes`; the rest wait in a queue and start as readers take ranges. Never evicts: the oldest prefetch is the one
+/// about to be read.
+struct PrefetchCache {
+    max_bytes: u64,
+    max_fetches: usize,
+    spawn: Box<dyn Fn(Range<u64>) -> Fetch + Send + Sync>,
+    state: Mutex<PrefetchState>,
+}
+
+#[derive(Default)]
+struct PrefetchState {
+    started: VecDeque<(Range<u64>, Fetch)>,
+    queued: VecDeque<Range<u64>>,
+    /// Bytes in `started`.
+    held: u64,
+}
+
+impl std::fmt::Debug for PrefetchCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = self.lock();
+        f.debug_struct("PrefetchCache")
+            .field("started", &s.started.len())
+            .field("queued", &s.queued.len())
+            .field("held", &s.held)
+            .finish()
+    }
+}
+
+fn range_len(r: &Range<u64>) -> u64 {
+    r.end - r.start
+}
+
+impl PrefetchCache {
+    fn new(
+        max_bytes: u64,
+        max_fetches: usize,
+        spawn: impl Fn(Range<u64>) -> Fetch + Send + Sync + 'static,
+    ) -> Self {
+        Self { max_bytes, max_fetches: max_fetches.max(1), spawn: Box::new(spawn), state: Mutex::default() }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PrefetchState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn insert(&self, range: Range<u64>) {
+        let mut s = self.lock();
+        if s.started.iter().any(|(r, _)| *r == range) || s.queued.contains(&range) {
+            return;
+        }
+        s.queued.push_back(range);
+        self.start_queued(&mut s);
+    }
+
+    /// Start queued fetches, in order, while they fit the budget. One always may, so a
+    /// range bigger than the budget is still prefetched, alone.
+    fn start_queued(&self, s: &mut PrefetchState) {
+        while let Some(next) = s.queued.front() {
+            let len = range_len(next);
+            let full = s.started.len() >= self.max_fetches || s.held + len > self.max_bytes;
+            if !s.started.is_empty() && full {
+                break;
+            }
+            let range = s.queued.pop_front().expect("front exists");
+            s.held += len;
+            let fetch = (self.spawn)(range.clone());
+            s.started.push_back((range, fetch));
+        }
+    }
+
+    /// The fetch for `range`, if one was started. A range still queued is dropped from the
+    /// queue: its reader fetches it now.
+    fn take(&self, range: &Range<u64>) -> Option<Fetch> {
+        let mut s = self.lock();
+        s.queued.retain(|r| r != range);
+        let fetch = match s.started.iter().position(|(r, _)| r == range) {
+            Some(i) => s.started.remove(i).map(|(r, fetch)| {
+                s.held -= range_len(&r);
+                fetch
+            }),
+            None => None,
+        };
+        self.start_queued(&mut s);
+        fetch
+    }
+}
+
+impl Drop for PrefetchCache {
+    fn drop(&mut self) {
+        let s = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        for (_, fetch) in s.started.drain(..) {
+            fetch.abort();
+        }
+    }
 }
 
 /// Range requests issued and bytes fetched by every reader opened from one
@@ -82,10 +194,21 @@ impl ObjectStoreSource {
         let meta = shared_runtime()
             .block_on(store.head(&path))
             .map_err(IoError::other)?;
+        let stats: Arc<FetchStats> = Arc::default();
+        let prefetched = {
+            let (store, location, stats) = (store.clone(), meta.location.clone(), stats.clone());
+            PrefetchCache::new(MAX_PREFETCH_BYTES, MAX_PREFETCH_FETCHES, move |range| {
+                let (store, location, stats) = (store.clone(), location.clone(), stats.clone());
+                shared_runtime().spawn(async move {
+                    fetch_range_async(&store, &location, range, &stats).await.map(|(b, _)| b)
+                })
+            })
+        };
         Ok(Self {
             store,
             meta,
-            stats: Arc::default(),
+            stats,
+            prefetched: Arc::new(prefetched),
         })
     }
 
@@ -154,6 +277,35 @@ impl ReadSource for ObjectStoreSource {
         // Already known from the `head` call in `new` — no I/O needed.
         Ok(self.meta.size)
     }
+
+    fn open_range_reader(&self, range: Range<u64>) -> IoResult<Box<dyn ReadSeek>> {
+        let range = range.start.min(self.meta.size)..range.end.min(self.meta.size);
+        let mut reader =
+            BlockingObjectReader::new(self.store.clone(), self.meta.clone(), self.stats.clone());
+        if range.is_empty() {
+            return Ok(Box::new(reader));
+        }
+        let prefetched = self
+            .prefetched
+            .take(&range)
+            .and_then(|handle| shared_runtime().block_on(handle).ok()?.ok());
+        let bytes = match prefetched {
+            Some(bytes) => bytes,
+            // Not prefetched, or the prefetch failed: fetch it now.
+            None => fetch_range(&self.store, &self.meta.location, range.clone(), &self.stats)?.0,
+        };
+        reader.window_start = range.start;
+        reader.window = bytes;
+        Ok(Box::new(reader))
+    }
+
+    fn prefetch(&self, range: Range<u64>) {
+        let range = range.start.min(self.meta.size)..range.end.min(self.meta.size);
+        if range.is_empty() {
+            return;
+        }
+        self.prefetched.insert(range);
+    }
 }
 
 /// Smallest range fetched on a cache miss — a sequential reader pays one
@@ -208,36 +360,43 @@ impl BlockingObjectReader {
 }
 
 /// Fetches `range`, as one request if it is small or as up to [`MAX_PARTS`]
-/// concurrent requests otherwise. Returns the bytes and the request count.
-fn fetch_range(
+/// concurrent requests otherwise, counting them in `stats`. Returns the bytes and the
+/// request count.
+async fn fetch_range_async(
     store: &Arc<dyn ObjectStore>,
     location: &ObjectPath,
-    range: std::ops::Range<u64>,
+    range: Range<u64>,
+    stats: &FetchStats,
 ) -> IoResult<(Vec<u8>, usize)> {
     let len = range.end - range.start;
     let n_parts = len.div_ceil(PART_SIZE).clamp(1, MAX_PARTS);
     let part_len = len.div_ceil(n_parts);
-    let rt = shared_runtime();
     let handles: Vec<_> = (0..n_parts)
         .map(|i| {
             let start = range.start + i * part_len;
             let end = (start + part_len).min(range.end);
             let (store, location) = (store.clone(), location.clone());
-            rt.spawn(async move { store.get_range(&location, start..end).await })
+            tokio::spawn(async move { store.get_range(&location, start..end).await })
         })
         .collect();
     let mut out = Vec::with_capacity(len as usize);
-    rt.block_on(async {
-        for h in handles {
-            let bytes = h
-                .await
-                .map_err(IoError::other)?
-                .map_err(IoError::other)?;
-            out.extend_from_slice(&bytes);
-        }
-        IoResult::Ok(())
-    })?;
+    for h in handles {
+        let bytes = h.await.map_err(IoError::other)?.map_err(IoError::other)?;
+        out.extend_from_slice(&bytes);
+    }
+    stats.requests.fetch_add(n_parts as usize, Ordering::Relaxed);
+    stats.bytes.fetch_add(out.len() as u64, Ordering::Relaxed);
     Ok((out, n_parts as usize))
+}
+
+/// Blocking [`fetch_range_async`].
+fn fetch_range(
+    store: &Arc<dyn ObjectStore>,
+    location: &ObjectPath,
+    range: Range<u64>,
+    stats: &FetchStats,
+) -> IoResult<(Vec<u8>, usize)> {
+    shared_runtime().block_on(fetch_range_async(store, location, range, stats))
 }
 
 impl Read for BlockingObjectReader {
@@ -248,10 +407,9 @@ impl Read for BlockingObjectReader {
         if self.pos < self.window_start || self.pos >= self.window_end() {
             let want = (buf.len() as u64).clamp(MIN_FETCH, MAX_FETCH);
             let end = (self.pos + want).min(self.meta.size);
-            let (bytes, requests) = fetch_range(&self.store, &self.meta.location, self.pos..end)?;
+            let (bytes, requests) =
+                fetch_range(&self.store, &self.meta.location, self.pos..end, &self.stats)?;
             self.fetches += requests;
-            self.stats.requests.fetch_add(requests, Ordering::Relaxed);
-            self.stats.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
             self.window_start = self.pos;
             self.window = bytes;
             if self.window.is_empty() {
@@ -425,6 +583,83 @@ mod tests {
         let bytes = b"hello object store";
         let source = source_with_bytes(bytes);
         assert_eq!(source.len().unwrap(), bytes.len() as u64);
+    }
+
+    #[test]
+    fn range_reader_reads_the_range_and_beyond_correctly() {
+        let bytes: Vec<u8> = (0..5_000_000u32).map(|i| (i % 251) as u8).collect();
+        let source = source_with_bytes(&bytes);
+        let mut r = source.open_range_reader(1_000_000..3_500_000).unwrap();
+        // Inside the range, then past its end (a fetch), then before its start.
+        for (at, n) in [(1_200_000u64, 70_000usize), (3_400_000, 300_000), (10, 5)] {
+            r.seek(SeekFrom::Start(at)).unwrap();
+            let mut buf = vec![0u8; n];
+            r.read_exact(&mut buf).unwrap();
+            assert_eq!(buf, bytes[at as usize..at as usize + n], "at {at}");
+        }
+        // A range past the end is cut to the object.
+        let mut r = source.open_range_reader(4_900_000..9_000_000).unwrap();
+        r.seek(SeekFrom::Start(4_900_000)).unwrap();
+        let mut out = Vec::new();
+        r.read_to_end(&mut out).unwrap();
+        assert_eq!(out, bytes[4_900_000..]);
+    }
+
+    #[test]
+    fn prefetched_range_is_served_without_another_request() {
+        let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i % 253) as u8).collect();
+        let source = source_with_bytes(&bytes);
+        source.prefetch(500_000..2_500_000);
+        source.prefetch(500_000..2_500_000); // asked twice, fetched once
+        let mut r = source.open_range_reader(500_000..2_500_000).unwrap();
+        let after_open = source.fetch_stats();
+        r.seek(SeekFrom::Start(500_000)).unwrap();
+        let mut buf = vec![0u8; 2_000_000];
+        r.read_exact(&mut buf).unwrap();
+        assert_eq!(buf, bytes[500_000..2_500_000]);
+        assert_eq!(source.fetch_stats(), after_open, "reading the range must not fetch");
+        assert_eq!(after_open.1, 2_000_000, "the range is fetched exactly once");
+        // Taken by the reader: opening it again fetches anew.
+        source.open_range_reader(500_000..2_500_000).unwrap();
+        assert_eq!(source.fetch_stats().1, 4_000_000);
+    }
+
+    #[test]
+    fn prefetch_over_budget_waits_and_is_never_dropped() {
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let cache = {
+            let started = started.clone();
+            PrefetchCache::new(100, 3, move |range| {
+                started.lock().unwrap().push(range);
+                shared_runtime().spawn(async { Ok(Vec::new()) })
+            })
+        };
+        let r = |i: u64| i * 40..(i + 1) * 40;
+        for i in 0..5 {
+            cache.insert(r(i));
+        }
+        cache.insert(r(4)); // asked twice, queued once
+        // 40 + 40 fit in 100; the rest wait.
+        assert_eq!(*started.lock().unwrap(), vec![r(0), r(1)]);
+        // Taking the oldest frees room for the next in line.
+        assert!(cache.take(&r(0)).is_some());
+        assert_eq!(*started.lock().unwrap(), vec![r(0), r(1), r(2)]);
+        // A queued range whose reader comes first is dropped from the queue, not fetched.
+        assert!(cache.take(&r(3)).is_none());
+        assert!(cache.take(&r(1)).is_some());
+        assert!(cache.take(&r(2)).is_some());
+        assert_eq!(*started.lock().unwrap(), vec![r(0), r(1), r(2), r(4)]);
+        assert!(cache.take(&r(4)).is_some());
+        // A range bigger than the budget is still prefetched when nothing else is.
+        cache.insert(0..1_000);
+        assert_eq!(started.lock().unwrap().last(), Some(&(0..1_000)));
+        assert!(cache.take(&(0..1_000)).is_some());
+        // The count limit holds too: three tiny ranges start, the fourth waits.
+        let n = started.lock().unwrap().len();
+        for i in 0..4 {
+            cache.insert(2_000 + i..2_001 + i);
+        }
+        assert_eq!(started.lock().unwrap().len(), n + 3);
     }
 
     #[test]

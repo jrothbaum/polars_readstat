@@ -38,6 +38,21 @@ pub trait ReadSource: Send + Sync + 'static {
         let mut r = self.open_reader()?;
         r.seek(SeekFrom::End(0))
     }
+
+    /// A reader for a caller about to read the bytes in `range` (it may still read
+    /// elsewhere). A source where each read is a network round trip fetches the whole
+    /// range up front; others just open a reader.
+    fn open_range_reader(&self, range: std::ops::Range<u64>) -> std::io::Result<Box<dyn ReadSeek>> {
+        let _ = range;
+        self.open_reader()
+    }
+
+    /// Hint that `range` will soon be opened with [`open_range_reader`](Self::open_range_reader).
+    /// A source where reads are slow may start fetching it in the background. A no-op by
+    /// default.
+    fn prefetch(&self, range: std::ops::Range<u64>) {
+        let _ = range;
+    }
 }
 
 /// A source backed by a local file path — opens a fresh [`std::fs::File`]

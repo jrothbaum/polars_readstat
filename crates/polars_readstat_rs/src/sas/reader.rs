@@ -312,7 +312,8 @@ pub(crate) fn data_reader_at_page_range(
     row_start: usize,
 ) -> Result<DataReader<BufReader<Box<dyn ReadSeek>>>> {
     let byte_offset = header.header_length as u64 + page_number as u64 * header.page_length as u64;
-    let mut file = BufReader::new(source.open_reader()?);
+    let byte_end = byte_offset + page_count as u64 * header.page_length as u64;
+    let mut file = BufReader::new(source.open_range_reader(byte_offset..byte_end)?);
     file.seek(SeekFrom::Start(byte_offset))?;
     let page_reader = PageReader::new(file, header.clone(), endian, format);
     let mut data_reader =

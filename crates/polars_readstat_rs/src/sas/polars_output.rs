@@ -600,6 +600,9 @@ fn decode_page_range(
     Ok(batches)
 }
 
+/// Jobs each running thread has fetched ahead of it on a source where reads are slow.
+const PREFETCH_JOBS_PER_THREAD: usize = 2;
+
 /// Decode pages `[first_page, total_pages)` on the shared pool, `pages_per_job` pages per
 /// job. Page byte offsets are exact (header_length + page_num * page_length) whatever the
 /// page type, and each row decompresses independently, so jobs share no state.
@@ -617,10 +620,42 @@ fn page_jobs(
     pages_per_job: usize,
     max_running: usize,
     ordered: bool,
+    jobs_needed: Option<usize>,
 ) -> crate::parallel::ParallelBatches {
     let pages_per_job = pages_per_job.max(1);
     let n_jobs = total_pages.saturating_sub(first_page).div_ceil(pages_per_job);
+    let job_bytes = {
+        let (start, len) = (header.header_length as u64, header.page_length as u64);
+        move |j: usize| {
+            let page_start = (first_page + j * pages_per_job) as u64;
+            let pages = pages_per_job.min(total_pages - page_start as usize) as u64;
+            start + page_start * len..start + (page_start + pages) * len
+        }
+    };
+    // Jobs start in index order, `max_running` at a time. Each job asks the source to start
+    // fetching the jobs that will run after it, so a thread's next pages are on their way
+    // while it decodes (a no-op for local files). `prefetched_to` is the first job not yet
+    // asked for; the first `max_running` jobs start at once and are not prefetched.
+    let prefetched_to = Arc::new(std::sync::atomic::AtomicUsize::new(max_running));
     let job = move |j: usize| {
+        // A partial read prefetches no further than the jobs it expects to need.
+        let ahead_to = n_jobs
+            .min(jobs_needed.unwrap_or(usize::MAX))
+            .min(j + 1 + PREFETCH_JOBS_PER_THREAD * max_running);
+        loop {
+            use std::sync::atomic::Ordering::Relaxed;
+            let next = prefetched_to.load(Relaxed);
+            if next >= ahead_to {
+                break;
+            }
+            if prefetched_to
+                .compare_exchange(next, next + 1, Relaxed, Relaxed)
+                .is_ok()
+                && next > j
+            {
+                source.prefetch(job_bytes(next));
+            }
+        }
         let page_start = first_page + j * pages_per_job;
         decode_page_range(
             source.as_ref(),
@@ -1282,6 +1317,7 @@ fn sas_batch_iter_unchecked(
                 pages_per_job,
                 n_workers.min(jobs_needed),
                 true,
+                Some(jobs_needed),
             );
             let data_iter: SasBatchIter = Box::new(SlicedBatchIter {
                 inner: Box::new(jobs),
@@ -1323,6 +1359,7 @@ fn sas_batch_iter_unchecked(
         pages_per_job,
         n_workers,
         use_ordered,
+        None,
     );
     // The row index is assigned here, from realized row counts, rather than in the jobs.
     let parallel: SasBatchIter = match row_index_name.clone() {

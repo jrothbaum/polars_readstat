@@ -189,3 +189,24 @@ fn sas7bdat_fetches_about_the_file_size() {
     assert!(out.height() > 0);
     assert_efficient("sas7bdat", file_len, &src, request_budget(file_len), 1.05);
 }
+
+#[test]
+fn sas7bdat_first_rows_fetch_little_of_the_file() {
+    // Prefetching jobs ahead must stop at the jobs a partial read needs.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sas/data/too_big/psam_p17.sas7bdat");
+    if !path.exists() {
+        eprintln!("skipping: {} not present", path.display());
+        return;
+    }
+    let src = source(&path);
+    let out = Sas7bdatReader::open_source(src.clone())
+        .unwrap()
+        .read()
+        .with_limit(10)
+        .finish()
+        .unwrap();
+    assert_eq!(out.height(), 10);
+    let (requests, bytes) = src.fetch_stats();
+    eprintln!("first 10 rows: {requests} requests, {bytes} bytes");
+    assert!(bytes <= 24 << 20, "{bytes} bytes fetched for 10 rows");
+}
