@@ -1,7 +1,8 @@
 use crate::decompressor::Decompressor;
 use crate::error::{Error, Result};
 use crate::page::{PageHeader, PageReader, PageSubheader};
-use crate::types::{Compression, Endian, Format, Metadata, PageType};
+use crate::types::{BadRows, Compression, Endian, Format, Metadata, PageType};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::io::{Read, Seek};
 
 /// Represents a row of raw bytes from the SAS file
@@ -70,6 +71,10 @@ pub struct DataSubheader {
     /// Set when SAS moved the row: it is read from this page's subheader instead, at this
     /// row's place in the file.
     pub moved_to: Option<MovedRow>,
+    /// Set when the pointer recorded an impossible length for a compressed row (longer than
+    /// an uncompressed row): the length it recorded. `length` then runs to the end of the
+    /// page, and the row is decoded until it is full, as SAS does.
+    pub declared_length: Option<usize>,
 }
 
 /// Where a moved row now lives: a page index and a subheader index on that page.
@@ -82,8 +87,8 @@ pub struct MovedRow {
 /// Where the current row's bytes are.
 #[derive(Debug, Clone, Copy)]
 enum RowLocation {
-    /// In the current page buffer
-    Here { offset: usize, length: usize },
+    /// In the current page buffer. `declared_length` as on [`DataSubheader`].
+    Here { offset: usize, length: usize, declared_length: Option<usize> },
     /// In a subheader of another page
     Moved(MovedRow),
 }
@@ -196,11 +201,77 @@ impl<R: Read + Seek> DataReader<R> {
         }
     }
 
+    /// Fill `decompress_buf` with the row at `loc`, or, if it cannot be decoded and the
+    /// read asked for it (`BadRows::Null`), with a row of missing values. Otherwise the
+    /// error names the page and how to read past it.
+    fn load_row_or_missing(&mut self, loc: RowLocation) -> Result<()> {
+        let err = match self.load_subheader_row(loc) {
+            Ok(()) => return Ok(()),
+            // An I/O failure is not a damaged row.
+            Err(e @ Error::Io(_)) => return Err(e),
+            Err(e) => e,
+        };
+        let page = self.page_label();
+        match self.metadata.bad_rows {
+            BadRows::Error => Err(Error::DamagedRow(format!(
+                "SAS file: page {page}: a compressed row cannot be read ({err}); the file is \
+                 damaged. To read such rows as missing values instead, pass bad_rows=\"null\""
+            ))),
+            BadRows::Null => {
+                self.fill_missing_row();
+                bad_row_warning(format_args!(
+                    "SAS file: page {page}: a compressed row cannot be read ({err}); \
+                     read it as missing values"
+                ));
+                Ok(())
+            }
+        }
+    }
+
+    /// Fill `decompress_buf` with a row of SAS missing values: system missing (`.`) in
+    /// numeric columns, blanks in character columns.
+    fn fill_missing_row(&mut self) {
+        // SAS's `.`: a NaN whose tag byte (bits 47..40) is 0xD1.
+        const SAS_DOT: u64 = 0xFFFF_D100_0000_0000;
+        let endian = self.page_reader.endian();
+        let buf = &mut self.decompress_buf;
+        buf.fill(b' ');
+        for col in &self.metadata.columns {
+            if col.col_type != crate::types::ColumnType::Numeric {
+                continue;
+            }
+            let width = col.length.min(8);
+            let Some(dst) = buf.get_mut(col.offset..col.offset + width) else {
+                continue;
+            };
+            // A numeric narrower than 8 bytes holds the value's most significant bytes.
+            match endian {
+                Endian::Little => dst.copy_from_slice(&SAS_DOT.to_le_bytes()[8 - width..]),
+                Endian::Big => dst.copy_from_slice(&SAS_DOT.to_be_bytes()[..width]),
+            }
+        }
+    }
+
+    /// The current page's number for messages (1-based, as the pages follow the header),
+    /// or "?" when the position cannot be had.
+    fn page_label(&mut self) -> String {
+        let header = self.page_reader.header();
+        let (start, len) = (header.header_length as u64, header.page_length as u64);
+        match self.page_reader.stream_position() {
+            Ok(pos) if len > 0 && pos > start => ((pos - start).div_ceil(len)).to_string(),
+            _ => "?".into(),
+        }
+    }
+
     /// Fill `decompress_buf` with the row at `loc` (compressed files).
     fn load_subheader_row(&mut self, loc: RowLocation) -> Result<()> {
         let row_length = self.metadata.row_length;
+        let mut declared_length = None;
         let (page, offset, length): (&[u8], usize, usize) = match loc {
-            RowLocation::Here { offset, length } => (self.page_reader.page_buffer(), offset, length),
+            RowLocation::Here { offset, length, declared_length: declared } => {
+                declared_length = declared;
+                (self.page_reader.page_buffer(), offset, length)
+            }
             RowLocation::Moved(moved) => {
                 if self.moved_page_index != Some(moved.page) {
                     self.moved_page_index = None;
@@ -226,7 +297,25 @@ impl<R: Read + Seek> DataReader<R> {
             return Err(Error::BufferOutOfBounds { offset, length });
         }
         let raw_bytes = &page[offset..offset + length];
-        if length < row_length {
+        if let Some(declared) = declared_length {
+            // The pointer's length is corrupt. Decode from the row's start until the row is
+            // full, ignoring what follows, as SAS does (SAS reports "an internal error has
+            // occurred while reading a compressed file" and keeps the row).
+            let written = self
+                .decompressor
+                .decompress_into(raw_bytes, &mut self.decompress_buf)?;
+            if written < row_length {
+                return Err(Error::DecompressionError(format!(
+                    "compressed row length {declared} exceeds the row length {row_length}, \
+                     and the row's data decodes to only {written} bytes"
+                )));
+            }
+            bad_row_warning(format_args!(
+                "SAS file: page {}: a compressed row records length {declared}, more than the \
+                 row length {row_length}; read it as SAS does, up to the end of the row",
+                self.page_label()
+            ));
+        } else if length < row_length {
             // Truly compressed subheader: decompress into the reusable buffer.
             self.decompressor
                 .decompress_into(raw_bytes, &mut self.decompress_buf)?;
@@ -247,11 +336,11 @@ impl<R: Read + Seek> DataReader<R> {
         };
 
         if self.metadata.compression != Compression::None {
-            self.load_subheader_row(loc)?;
+            self.load_row_or_missing(loc)?;
             self.advance_row();
             return Ok(Some(&self.decompress_buf));
         }
-        let RowLocation::Here { offset, length } = loc else {
+        let RowLocation::Here { offset, length, .. } = loc else {
             return Err(Error::ParseError("moved row in an uncompressed file".into()));
         };
         if offset + length > self.page_reader.page_buffer().len() {
@@ -295,10 +384,10 @@ impl<R: Read + Seek> DataReader<R> {
             };
 
             if self.metadata.compression != Compression::None {
-                self.load_subheader_row(loc)?;
+                self.load_row_or_missing(loc)?;
                 buf.extend_from_slice(&self.decompress_buf[..row_length]);
             } else {
-                let RowLocation::Here { offset, length } = loc else {
+                let RowLocation::Here { offset, length, .. } = loc else {
                     return Err(Error::ParseError("moved row in an uncompressed file".into()));
                 };
                 if offset + length > self.page_reader.page_buffer().len() {
@@ -463,6 +552,7 @@ impl<R: Read + Seek> DataReader<R> {
                     None => RowLocation::Here {
                         offset: sub.offset,
                         length: sub.length,
+                        declared_length: sub.declared_length,
                     },
                 })
             }
@@ -491,6 +581,7 @@ impl<R: Read + Seek> DataReader<R> {
                     Some(RowLocation::Here {
                         offset: row_offset,
                         length: *row_length,
+                        declared_length: None,
                     })
                 } else {
                     None
@@ -674,6 +765,7 @@ impl<R: Read + Seek> DataReader<R> {
                             page: subheader.offset - 1,
                             subheader: subheader.length - 1,
                         }),
+                        declared_length: None,
                     });
                     continue;
                 }
@@ -691,6 +783,20 @@ impl<R: Read + Seek> DataReader<R> {
             // A compressed row (4) is never longer than row_length, and a row stored as is (0)
             // is exactly row_length, as ReadStat requires; metadata subheaders, which share
             // code 0 and type 1 (AMD pages carry 0xFFFFFFFA ones), are told apart this way.
+            //
+            // A compressed row (4) longer than row_length is a row whose recorded length is
+            // corrupt: code 4 is only ever used for rows, so it is kept, not skipped as
+            // metadata. Its length is cut to the page end; SAS decodes it until the row is full.
+            if subheader.compression == SH_ROW && subheader.length > row_length {
+                data_subheaders.push(DataSubheader {
+                    offset: subheader.offset,
+                    length: page_buffer.len().saturating_sub(subheader.offset),
+                    compression: subheader.compression,
+                    moved_to: None,
+                    declared_length: Some(subheader.length),
+                });
+                continue;
+            }
             if subheader.length > row_length
                 || (subheader.compression == SH_NONE && subheader.length != row_length)
             {
@@ -722,6 +828,7 @@ impl<R: Read + Seek> DataReader<R> {
                 length: subheader.length,
                 compression: subheader.compression,
                 moved_to: None,
+                declared_length: None,
             });
         }
 
@@ -995,5 +1102,19 @@ mod tests {
                 as_char
             );
         }
+    }
+}
+
+/// Bad-row warnings printed so far in this process; past the cap they are counted silently.
+static BAD_ROW_WARNINGS: AtomicUsize = AtomicUsize::new(0);
+const BAD_ROW_WARNING_CAP: usize = 20;
+
+/// Print a warning about a damaged row to stderr, up to a cap per process.
+fn bad_row_warning(msg: std::fmt::Arguments<'_>) {
+    let n = BAD_ROW_WARNINGS.fetch_add(1, Ordering::Relaxed);
+    if n < BAD_ROW_WARNING_CAP {
+        eprintln!("polars_readstat warning: {msg}");
+    } else if n == BAD_ROW_WARNING_CAP {
+        eprintln!("polars_readstat warning: further damaged-row warnings suppressed");
     }
 }

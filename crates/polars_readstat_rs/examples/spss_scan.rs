@@ -46,6 +46,7 @@ fn main() -> PolarsResult<()> {
         preserve_order: Some(true),
         row_index_name: None,
         compress_opts,
+        bad_rows: None,
     };
     let n_rows = args.get(8).and_then(|s| s.parse::<u32>().ok());
     let t0 = std::time::Instant::now();

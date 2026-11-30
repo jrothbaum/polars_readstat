@@ -119,6 +119,18 @@ pub struct PageIndex {
     pub row_count: usize,
 }
 
+/// What the SAS reader does with a compressed row it cannot decode (corrupt row data, or
+/// a row pointer that does not point at a readable row).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BadRows {
+    /// Fail the read, naming the page and the reason.
+    #[default]
+    Error,
+    /// Read the row as missing values (SAS `.` for numbers, blanks for strings), keeping
+    /// the row count and order, and warn on stderr.
+    Null,
+}
+
 /// File metadata extracted from metadata pages
 #[derive(Debug, Clone)]
 pub struct Metadata {
@@ -138,4 +150,7 @@ pub struct Metadata {
     pub creator_proc: String,
     pub encoding_byte: u8,
     pub page_index: Vec<PageIndex>,
+    /// Read option, not read from the file: what to do with rows that cannot be decoded.
+    /// Kept here because every row reader is built from a copy of the metadata.
+    pub bad_rows: BadRows,
 }

@@ -8,7 +8,7 @@ use polars_readstat_rs::{
     stata_metadata_json_from_meta, stata_polars_output,
     CatalogKey, InMemorySource, InformativeNullColumns, InformativeNullMode, InformativeNullOpts,
     LocalFileSource, ObjectStoreSource, PorWriteOptions, ReadSource, ReadStatFormat as CoreReadStatFormat,
-    Sas7bdatReader, SasHeader, SasMetadata, SasWriter, ScanOptions, SpssAlignment, SpssHeader,
+    BadRows, Sas7bdatReader, SasHeader, SasMetadata, SasWriter, ScanOptions, SpssAlignment, SpssHeader,
     SpssMeasure, SpssMetadata, SpssReader,
     SpssValueLabelKey, SpssValueLabelMap, SpssValueLabels,
     SpssVariableAlignments, SpssVariableDisplayWidths, SpssVariableFormat, SpssVariableFormats,
@@ -322,6 +322,16 @@ fn parse_informative_null_opts(d: Option<&Bound<PyDict>>) -> PyResult<Option<Inf
     }))
 }
 
+fn parse_bad_rows(s: Option<&str>) -> PyResult<BadRows> {
+    match s {
+        None | Some("error") => Ok(BadRows::Error),
+        Some("null") => Ok(BadRows::Null),
+        Some(other) => Err(PyValueError::new_err(format!(
+            "bad_rows: expected 'error' or 'null', got '{other}'"
+        ))),
+    }
+}
+
 /// Reads a full `DataFrame` from any `ReadSource` — a `LocalFileSource` for
 /// the path case behaves identically to the old `Reader::open(path)` calls
 /// this replaces, so this is format-agnostic w.r.t. path vs. bytes. `format`
@@ -337,11 +347,13 @@ fn read_df_with_options(
     columns: Option<Vec<String>>,
     n_rows: Option<usize>,
     informative_nulls: Option<InformativeNullOpts>,
+    bad_rows: BadRows,
 ) -> PyResult<DataFrame> {
     let df = match format {
         ReadstatFormat::Sas => {
-            let reader = Sas7bdatReader::open_source(source)
+            let mut reader = Sas7bdatReader::open_source(source)
                 .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+            reader.set_bad_rows(bad_rows);
             let mut builder = reader
                 .read()
                 .missing_string_as_null(missing_string_as_null)
@@ -458,6 +470,7 @@ fn infer_compressed_schema_and_cast_map(
     compress_opts: &polars_readstat_rs::CompressOptionsLite,
     infer_compress_length: Option<usize>,
     informative_nulls: Option<InformativeNullOpts>,
+    bad_rows: BadRows,
 ) -> PyResult<(Schema, HashMap<String, DataType>)> {
     let probe_df = read_df_with_options(
         source,
@@ -468,6 +481,7 @@ fn infer_compressed_schema_and_cast_map(
         columns,
         infer_compress_length,
         informative_nulls,
+        bad_rows,
     )?;
     let compressed = polars_readstat_rs::compress_df_if_enabled(&probe_df, compress_opts)
         .map_err(PyRuntimeError::new_err)?;
@@ -604,13 +618,14 @@ pub struct PyPolarsReadstat {
     n_rows: Option<usize>,
     iter: Option<Mutex<polars_readstat_rs::ReadstatBatchIter>>,
     informative_nulls: Option<InformativeNullOpts>,
+    bad_rows: BadRows,
     cached_metadata: Option<MetadataInner>,
 }
 
 #[pymethods]
 impl PyPolarsReadstat {
     #[new]
-    #[pyo3(signature = (path, size_hint, n_rows, threads, missing_string_as_null, value_labels_as_strings=false, preserve_order=false, compress=None, informative_nulls=None, row_index_name=None, data=None, storage_options=None))]
+    #[pyo3(signature = (path, size_hint, n_rows, threads, missing_string_as_null, value_labels_as_strings=false, preserve_order=false, compress=None, informative_nulls=None, row_index_name=None, data=None, storage_options=None, bad_rows=None))]
     #[allow(clippy::too_many_arguments)]
     fn new_source(
         path: String,
@@ -625,7 +640,9 @@ impl PyPolarsReadstat {
         row_index_name: Option<String>,
         data: Option<Vec<u8>>,
         storage_options: Option<HashMap<String, String>>,
+        bad_rows: Option<String>,
     ) -> PyResult<Self> {
+        let bad_rows = parse_bad_rows(bad_rows.as_deref())?;
         let max_useful_threads = num_cpus::get_physical();
         // Polars' own engine (predicate evaluation, pipeline scheduling, ...)
         // runs concurrently with our decode threads once there's downstream
@@ -676,6 +693,7 @@ impl PyPolarsReadstat {
             n_rows,
             iter: None,
             informative_nulls: parsed_informative_nulls,
+            bad_rows,
             cached_metadata: None,
         })
     }
@@ -849,6 +867,7 @@ impl PyPolarsReadstat {
             &self.compress_opts,
             infer_rows,
             self.informative_nulls.clone(),
+            self.bad_rows,
         )?;
         self.inferred_schema = Some(schema);
         self.inferred_cast_map = Some(cast_map);
@@ -864,6 +883,7 @@ impl PyPolarsReadstat {
             preserve_order: Some(self.preserve_order),
             row_index_name: self.row_index_name.clone(),
             informative_nulls: self.informative_nulls.clone(),
+            bad_rows: Some(self.bad_rows),
             ..Default::default()
         };
         let iter = if self.uses_custom_source {
@@ -966,8 +986,10 @@ impl PyPolarsReadstat {
     preserve_order=false,
     compress=None,
     informative_nulls=None,
-    row_index_name=None
+    row_index_name=None,
+    bad_rows=None
 ))]
+#[allow(clippy::too_many_arguments)]
 fn scan_readstat_rs(
     path: String,
     threads: Option<usize>,
@@ -978,7 +1000,9 @@ fn scan_readstat_rs(
     compress: Option<&Bound<PyDict>>,
     informative_nulls: Option<&Bound<PyDict>>,
     row_index_name: Option<String>,
+    bad_rows: Option<String>,
 ) -> PyResult<PyLazyFrame> {
+    let bad_rows = parse_bad_rows(bad_rows.as_deref())?;
     let parsed_compress = parse_compress_opts(compress)?;
     let parsed_informative_nulls = parse_informative_null_opts(informative_nulls)?;
     let opts = ScanOptions {
@@ -990,6 +1014,7 @@ fn scan_readstat_rs(
         row_index_name,
         informative_nulls: parsed_informative_nulls,
         compress_opts: parsed_compress.opts,
+        bad_rows: Some(bad_rows),
         ..Default::default()
     };
     let lf = readstat_scan(&path, Some(opts), None)
@@ -1035,6 +1060,7 @@ fn readstat_schema_rs(
             &parsed_compress.opts,
             parsed_compress.infer_compress_length,
             parsed_informative_nulls,
+            BadRows::Error,
         )?;
         let mut schema = schema;
         if let Some(ref name) = row_index_name {
@@ -1095,6 +1121,7 @@ fn read_readstat_rs(
         columns.clone(),
         None,
         parsed_informative_nulls.clone(),
+        BadRows::Error,
     )?;
     let out = if parsed_compress.opts.enabled {
         let (_, cast_map) = infer_compressed_schema_and_cast_map(
@@ -1107,6 +1134,7 @@ fn read_readstat_rs(
             &parsed_compress.opts,
             parsed_compress.infer_compress_length,
             parsed_informative_nulls,
+            BadRows::Error,
         )?;
         cast_df_to_dtypes(&df, &cast_map)?
     } else {

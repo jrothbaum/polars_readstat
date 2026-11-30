@@ -95,8 +95,9 @@ pub fn readstat_batch_iter_with_offset(
     let preserve_order = opts.preserve_order.unwrap_or(false);
     let iter: Box<dyn Iterator<Item = PolarsResult<DataFrame>> + Send> = match format {
         ReadStatFormat::Sas => {
-            let reader = crate::sas::reader::Sas7bdatReader::open(path)
+            let mut reader = crate::sas::reader::Sas7bdatReader::open(path)
                 .map_err(|e| PolarsError::ComputeError(e.to_string().into()))?;
+            reader.set_bad_rows(opts.bad_rows.unwrap_or_default());
             let col_indices = columns
                 .as_ref()
                 .map(|cols| resolve_sas_column_indices(&reader, cols))
@@ -220,8 +221,9 @@ pub fn readstat_batch_iter_from_source_with_offset(
     let preserve_order = opts.preserve_order.unwrap_or(false);
     let iter: Box<dyn Iterator<Item = PolarsResult<DataFrame>> + Send> = match format {
         ReadStatFormat::Sas => {
-            let reader = crate::sas::reader::Sas7bdatReader::open_source(source)
+            let mut reader = crate::sas::reader::Sas7bdatReader::open_source(source)
                 .map_err(|e| PolarsError::ComputeError(e.to_string().into()))?;
+            reader.set_bad_rows(opts.bad_rows.unwrap_or_default());
             let col_indices = columns
                 .as_ref()
                 .map(|cols| resolve_sas_column_indices(&reader, cols))

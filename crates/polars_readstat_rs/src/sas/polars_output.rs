@@ -398,6 +398,7 @@ pub struct SasScan {
     row_index_name: Option<String>,
     compress_opts: crate::CompressOptionsLite,
     informative_nulls: Option<crate::InformativeNullOpts>,
+    bad_rows: crate::types::BadRows,
 }
 
 impl SasScan {
@@ -420,6 +421,7 @@ impl SasScan {
             row_index_name,
             compress_opts,
             informative_nulls,
+            bad_rows: crate::types::BadRows::default(),
         }
     }
 }
@@ -1363,8 +1365,9 @@ impl AnonymousScan for SasScan {
     }
 
     fn scan(&self, opts: AnonymousScanArgs) -> PolarsResult<DataFrame> {
-        let reader = Sas7bdatReader::open(&self.path)
+        let mut reader = Sas7bdatReader::open(&self.path)
             .map_err(|e| PolarsError::ComputeError(e.to_string().into()))?;
+        reader.set_bad_rows(self.bad_rows);
 
         // Resolve Column Names -> Indices
         let col_indices = if let Some(cols) = opts.with_columns {
@@ -1544,7 +1547,7 @@ pub fn scan_sas7bdat(
 ) -> PolarsResult<LazyFrame> {
     let path = path.into();
     let missing_string_as_null = opts.missing_string_as_null.unwrap_or(true);
-    let scan_ptr = Arc::new(SasScan::new(
+    let mut scan = SasScan::new(
         path,
         opts.threads,
         missing_string_as_null,
@@ -1553,7 +1556,9 @@ pub fn scan_sas7bdat(
         opts.row_index_name,
         opts.compress_opts,
         opts.informative_nulls,
-    ));
+    );
+    scan.bad_rows = opts.bad_rows.unwrap_or_default();
+    let scan_ptr = Arc::new(scan);
     LazyFrame::anonymous_scan(scan_ptr, Default::default())
 }
 

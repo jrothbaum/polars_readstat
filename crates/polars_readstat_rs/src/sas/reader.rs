@@ -120,6 +120,11 @@ impl Sas7bdatReader {
         ReadBuilder::new(self)
     }
 
+    /// Set what reading does with a compressed row that cannot be decoded.
+    pub fn set_bad_rows(&mut self, policy: crate::types::BadRows) {
+        self.metadata.bad_rows = policy;
+    }
+
     pub fn metadata(&self) -> &Metadata {
         &self.metadata
     }

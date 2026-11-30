@@ -18,7 +18,7 @@ impl RdcDecompressor {
     }
 
     /// Decompress into a pre-allocated buffer, without allocating.
-    pub fn decompress_into(&mut self, input: &[u8], output: &mut [u8]) -> Result<()> {
+    pub fn decompress_into(&mut self, input: &[u8], output: &mut [u8]) -> Result<usize> {
         // Zero-fill first: required for RDC pattern copying to work correctly.
         output.fill(C_NULL);
         self.decompress_to_slice(input, output)
@@ -34,7 +34,7 @@ impl RdcDecompressor {
     }
 
     /// Core RDC decode, writing into an already zero-filled `output` slice.
-    fn decompress_to_slice(&mut self, input: &[u8], output: &mut [u8]) -> Result<()> {
+    fn decompress_to_slice(&mut self, input: &[u8], output: &mut [u8]) -> Result<usize> {
         let expected_output_size = output.len();
         let mut output_pos = 0;
         let mut src_pos = 0;
@@ -161,7 +161,7 @@ impl RdcDecompressor {
         }
 
         // Buffer is already the right size and zero-filled
-        Ok(())
+        Ok(output_pos)
     }
 
     fn copy_pattern(

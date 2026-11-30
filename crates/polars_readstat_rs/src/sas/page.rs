@@ -160,6 +160,15 @@ impl<R: Read + Seek> PageReader<R> {
         &self.page_buffer
     }
 
+    pub fn endian(&self) -> Endian {
+        self.endian
+    }
+
+    /// Byte position in the file just past the last page read.
+    pub fn stream_position(&mut self) -> Result<u64> {
+        Ok(self.reader.stream_position()?)
+    }
+
     /// Get header reference
     pub fn header(&self) -> &Header {
         &self.header

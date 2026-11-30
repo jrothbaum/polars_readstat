@@ -56,6 +56,11 @@ pub enum Error {
     #[error("Parse error: {0}")]
     ParseError(String),
 
+    /// A row the file's damage keeps from being read; the message says where and how to
+    /// read past it.
+    #[error("{0}")]
+    DamagedRow(String),
+
     #[error("Arrow conversion error: {0}")]
     ConversionError(String),
 }

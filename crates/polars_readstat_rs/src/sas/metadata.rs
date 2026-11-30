@@ -5,7 +5,7 @@ use crate::encoding;
 use crate::error::{Error, Result};
 use crate::page::{PageHeader, PageReader, PageSubheader};
 use crate::source::{LocalFileSource, ReadSource};
-use crate::types::{Column, ColumnType, Compression, Endian, Format, Header, Metadata};
+use crate::types::{Column, ColumnType, Compression, Endian, Format, Header, Metadata, BadRows};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -920,6 +920,7 @@ impl MetadataBuilder {
             creator_proc: self.creator_proc,
             encoding_byte: self.encoding_byte,
             page_index: Vec::new(),
+            bad_rows: BadRows::default(),
         })
     }
 }

@@ -23,16 +23,17 @@ impl Decompressor {
         }
     }
 
-    /// Decompress into a pre-allocated buffer, avoiding allocation.
-    /// The buffer must be at least `expected_output_size` bytes.
-    pub fn decompress_into(&mut self, input: &[u8], output: &mut [u8]) -> Result<()> {
+    /// Decompress into a pre-allocated buffer, avoiding allocation. Bytes past the decoded
+    /// data are zero. Returns the number of bytes decoded (at most `output.len()`).
+    pub fn decompress_into(&mut self, input: &[u8], output: &mut [u8]) -> Result<usize> {
         match self {
             Self::None => {
-                output[..input.len()].copy_from_slice(input);
-                for b in &mut output[input.len()..] {
+                let n = input.len().min(output.len());
+                output[..n].copy_from_slice(&input[..n]);
+                for b in &mut output[n..] {
                     *b = 0;
                 }
-                Ok(())
+                Ok(n)
             }
             Self::Rle(d) => d.decompress_into(input, output),
             Self::Rdc(d) => d.decompress_into(input, output),

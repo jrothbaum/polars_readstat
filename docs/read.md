@@ -40,6 +40,23 @@ Key parameters:
 | `compress` | `None` | Optional type compression after scan. |
 | `catalog` | `None` | SAS catalog for value labels. See [SAS catalog](#sas-catalog). |
 | `storage_options` | `None` | Credentials and settings for a cloud `path` (`s3://`, `gs://`, `az://`). See [Cloud storage](#cloud-storage). |
+| `bad_rows` | `"error"` | SAS only. A compressed row a damaged file keeps from being decoded fails the read (`"error"`) or is read as missing values with a warning (`"null"`), keeping the row count and order. See [Damaged SAS files](#damaged-sas-files). |
+
+## Damaged SAS files
+
+In a compressed `.sas7bdat`, each row is located through a pointer that records its compressed
+length. When that length is corrupt but the row's data is intact, the row is read the way SAS
+reads it (decoded until the row is full) and a warning is printed. SAS reads such files too, with
+`ERROR: An internal error has occurred while reading a compressed file`.
+
+A row whose data cannot be decoded fails the read by default, naming the page. Pass
+`bad_rows="null"` to read such rows as missing values instead: numbers are `null`, strings are
+blank (or `null` with `missing_string_as_null=True`), and a warning is printed to stderr for each
+one (the first 20 in a session; later ones are not printed).
+
+```python
+df = read_readstat("damaged.sas7bdat", bad_rows="null")
+```
 
 ## Cloud storage
 

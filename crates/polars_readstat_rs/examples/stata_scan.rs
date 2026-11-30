@@ -46,6 +46,7 @@ fn main() -> PolarsResult<()> {
         preserve_order: Some(true),
         row_index_name: None,
         compress_opts,
+        bad_rows: None,
     };
     let df = scan_dta(path, opts)?.collect()?;
     println!("rows={} cols={}", df.height(), df.width());

@@ -59,7 +59,7 @@ pub use sas::{
 pub use sas::{
     Compression, Endian, Format, Header as SasHeader, Metadata as SasMetadata, Platform,
 };
-pub use sas::{Error, Result, Sas7bdatReader};
+pub use sas::{BadRows, Error, Result, Sas7bdatReader};
 pub use sas::{SasValueLabelKey, SasValueLabelMap, SasValueLabels, SasVariableLabels, SasWriter};
 
 pub use readstat_stream::{
@@ -190,6 +190,9 @@ pub struct ScanOptions {
     pub preserve_order: Option<bool>,
     pub row_index_name: Option<String>,
     pub compress_opts: CompressOptionsLite,
+    /// SAS only: what to do with a compressed row that cannot be decoded. `None` means
+    /// [`BadRows::Error`].
+    pub bad_rows: Option<BadRows>,
 }
 
 impl Default for ScanOptions {
@@ -203,6 +206,7 @@ impl Default for ScanOptions {
             preserve_order: Some(false),
             row_index_name: None,
             compress_opts: CompressOptionsLite::default(),
+            bad_rows: None,
         }
     }
 }

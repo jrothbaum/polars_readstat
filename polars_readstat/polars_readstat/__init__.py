@@ -23,6 +23,13 @@ from polars_readstat.polars_readstat_bindings import (
 import warnings
 
 CatalogInput = Union[str, Path, Dict[str, Dict[Any, str]], None]
+BadRowsMode = Literal["error", "null"]
+
+
+def _normalize_bad_rows(bad_rows: str) -> str:
+    if bad_rows not in ("error", "null"):
+        raise ValueError(f"bad_rows must be 'error' or 'null', got {bad_rows!r}")
+    return bad_rows
 
 
 class ScanReadstat:
@@ -40,6 +47,7 @@ class ScanReadstat:
         catalog: "CatalogInput" = None,
         data: bytes | None = None,
         storage_options: Dict[str, str] | None = None,
+        bad_rows: BadRowsMode = "error",
     ):
         """
         Parameters
@@ -73,6 +81,7 @@ class ScanReadstat:
         self.batch_size = batch_size
         self.informative_nulls = _normalize_informative_null_opts(informative_nulls)
         self.catalog = _normalize_catalog(catalog, storage_options)
+        self.bad_rows = _normalize_bad_rows(bad_rows)
 
     @property
     def schema(self) -> pl.Schema:
@@ -133,6 +142,7 @@ class ScanReadstat:
             catalog=self.catalog,
             data=self.data,
             storage_options=self.storage_options,
+            bad_rows=self.bad_rows,
         )
 
     @df.setter
@@ -155,6 +165,7 @@ class ScanReadstat:
             row_index_name=row_index_name,
             data=self.data,
             storage_options=self.storage_options,
+            bad_rows=self.bad_rows,
         )
 
     def _get_schema(self) -> None:
@@ -553,6 +564,7 @@ def scan_readstat(
     catalog: "CatalogInput" = None,
     data: bytes | None = None,
     storage_options: Dict[str, str] | None = None,
+    bad_rows: BadRowsMode = "error",
 ) -> pl.LazyFrame:
     """
     Scans a ReadStat file (SAS, SPSS, Stata) into a Polars LazyFrame.
@@ -599,8 +611,18 @@ def scan_readstat(
         variables). Explicit options
         override all of these. SSO / ``aws login`` profiles are not read;
         export their credentials as ``AWS_*`` variables instead.
+    bad_rows : {"error", "null"}, optional
+        SAS only: what to do with a compressed row that cannot be decoded
+        because the file is damaged. ``"error"`` (default) fails the read and
+        names the page. ``"null"`` reads the row as missing values (null
+        numbers; blank strings, null with ``missing_string_as_null``), keeping
+        the row count and order, and prints a warning to stderr (the first 20
+        per session). Either way, a
+        row whose recorded compressed length is impossible but whose data is
+        intact is read the way SAS reads it, with a warning.
     """
     path = str(path)
+    bad_rows = _normalize_bad_rows(bad_rows)
     compress = _normalize_compress_opts(compress)
     informative_nulls = _normalize_informative_null_opts(informative_nulls)
     preserve_order_opts = _normalize_preserve_order_opts(preserve_order)
@@ -623,6 +645,7 @@ def scan_readstat(
             catalog=catalog,
             data=data,
             storage_options=storage_options,
+            bad_rows=bad_rows,
         )
     else:
         path = reader.path
@@ -637,6 +660,7 @@ def scan_readstat(
         catalog = reader.catalog
         data = reader.data
         storage_options = reader.storage_options
+        bad_rows = reader.bad_rows
 
     preserve_order_flag, row_index_name, sort_in_python = _resolve_preserve_order_opts(
         preserve_order_opts
@@ -671,6 +695,7 @@ def scan_readstat(
             row_index_name=row_index_name,
             data=data,
             storage_options=storage_options,
+            bad_rows=bad_rows,
         )
         if with_columns is not None:
             src.set_with_columns(with_columns)
@@ -711,6 +736,7 @@ def read_readstat(
     informative_nulls: "InformativeNullOpts | dict | None" = None,
     data: bytes | None = None,
     storage_options: Dict[str, str] | None = None,
+    bad_rows: BadRowsMode = "error",
 ) -> pl.DataFrame:
     lf = scan_readstat(
         path,
@@ -724,6 +750,7 @@ def read_readstat(
         informative_nulls=informative_nulls,
         data=data,
         storage_options=storage_options,
+        bad_rows=bad_rows,
     )
     if columns is not None:
         lf = lf.select(columns)

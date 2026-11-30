@@ -31,7 +31,7 @@ pub use xpt::{
 pub use xpt_writer::{XptVariableFormats, XptVariableLabels, XptStorageWidths, XptWriter};
 use std::fs::File;
 use std::io::{BufReader, Seek, SeekFrom};
-pub use types::{Compression, Endian, Format, Platform, Header, Metadata};
+pub use types::{BadRows, Compression, Endian, Format, Platform, Header, Metadata};
 
 pub use writer::{
     SasValueLabelKey, SasValueLabelMap, SasValueLabels, SasVariableLabels, SasWriter,

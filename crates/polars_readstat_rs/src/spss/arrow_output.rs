@@ -56,6 +56,7 @@ pub fn read_to_arrow_schema_ffi(
         preserve_order: Some(true),
         row_index_name: None,
         compress_opts: crate::CompressOptionsLite::default(),
+        bad_rows: None,
     };
     let schema = scan_sav(path.to_path_buf(), opts)?.collect_schema()?;
     let field = build_struct_field(&schema);
@@ -79,6 +80,7 @@ pub fn read_to_arrow_array_ffi(
         preserve_order: Some(true),
         row_index_name: None,
         compress_opts: crate::CompressOptionsLite::default(),
+        bad_rows: None,
     };
     let df = scan_sav(path.to_path_buf(), opts)?.collect()?;
     let field = build_struct_field(&df.schema());
@@ -107,6 +109,7 @@ pub fn read_to_arrow_stream_ffi(
         preserve_order: Some(true),
         row_index_name: None,
         compress_opts: crate::CompressOptionsLite::default(),
+        bad_rows: None,
     };
     let mut lf = scan_sav(path.to_path_buf(), opts.clone())?;
     let schema = lf.collect_schema()?;

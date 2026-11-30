@@ -31,7 +31,7 @@ impl RleDecompressor {
     }
 
     /// Decompress into a pre-allocated buffer, without allocating.
-    pub fn decompress_into(&mut self, input: &[u8], output: &mut [u8]) -> Result<()> {
+    pub fn decompress_into(&mut self, input: &[u8], output: &mut [u8]) -> Result<usize> {
         // Zero-fill first: unwritten tail bytes (and any stale content from a
         // previously reused buffer) must read back as zero, matching the
         // zero-padding behavior of the allocating `decompress` path.
@@ -48,7 +48,7 @@ impl RleDecompressor {
 
     /// Core RLE decode, writing into an already zero-filled `output` slice via
     /// a write cursor `pos` (rather than growing a `Vec`).
-    fn decompress_to_slice(&mut self, input: &[u8], output: &mut [u8]) -> Result<()> {
+    fn decompress_to_slice(&mut self, input: &[u8], output: &mut [u8]) -> Result<usize> {
         let expected_output_size = output.len();
         let mut pos = 0usize;
         let mut src_pos = 0;
@@ -236,7 +236,7 @@ impl RleDecompressor {
 
         // `output` was pre-zeroed and copy_bytes/safe_fill already clamp to
         // expected_output_size, so no end-padding or truncation is needed.
-        Ok(())
+        Ok(pos)
     }
 
     fn copy_bytes(
