@@ -124,7 +124,8 @@ Benchmarks compare four scenarios: 1) load the full file, 2) load a subset of co
 Benchmark context:
 - Machine: AMD Ryzen 7 8845HS (16 cores), 14 GiB RAM, Linux Mint 22
 - Storage: external SSD
-- Last run: May 14, 2026 — `polars-readstat` v0.17.0 vs pandas and pyreadstat
+- Last run: November 30, 2026 — `polars-readstat` v0.27.1 vs pandas 3.0.5 (polars 1.44.1). The pyreadstat rows are from the May 14, 2026 run (v0.17.0), with speedups relative to that run's pandas times.
+- Each file is already in the OS file cache (read once before timing)
 - Method: wall-clock timings via Python `time.time()`
 
 ### Compared to Pandas and Pyreadstat (using read_file_multiprocessing for parallel processing in Pyreadstat)
@@ -132,32 +133,32 @@ Benchmark context:
 all times in seconds (speedup relative to pandas in parenthesis below each)
 | Library | Full File | Subset: True | Filter: True | Subset: True, Filter: True |
 |---------|------------------------------|-----------------------------|-----------------------------|----------------------------|
-| polars_readstat | 0.55<br>(3.9×) | 0.07<br>(28.4×) | 1.46<br>(2.0×) | 0.08<br>(39.4×) |
-| pandas | 2.16 | 1.99 | 2.93 | 3.15 |
-| pyreadstat | 6.76<br>(0.3×) | 1.64<br>(1.2×) | 7.86<br>(0.4×) | 2.18<br>(1.4×) |
+| polars_readstat | 0.50<br>(4.6×) | 0.08<br>(30.1×) | 0.80<br>(4.5×) | 0.06<br>(40.2×) |
+| pandas | 2.32 | 2.41 | 3.61 | 2.41 |
+| pyreadstat (May 14 run) | 6.76<br>(0.3×) | 1.64<br>(1.2×) | 7.86<br>(0.4×) | 2.18<br>(1.4×) |
 
 #### Stata
 all times in seconds (speedup relative to pandas in parenthesis below each)
 | Library | Full File | Subset: True | Filter: True | Subset: True, Filter: True |
 |---------|------------------------------|-----------------------------|-----------------------------|----------------------------|
-| polars_readstat | 0.16<br>(7.3×) | 0.10<br>(11.7×) | 0.18<br>(7.3×) | 0.09<br>(13.8×) |
-| pandas | 1.17 | 1.17 | 1.31 | 1.24 |
-| pyreadstat | 5.48<br>(0.2×) | 4.57<br>(0.3×) | 5.67<br>(0.2×) | 7.69<br>(0.2×) |
+| polars_readstat | 0.20<br>(6.8×) | 0.11<br>(12.2×) | 0.25<br>(5.8×) | 0.12<br>(11.0×) |
+| pandas | 1.35 | 1.34 | 1.44 | 1.32 |
+| pyreadstat (May 14 run) | 5.48<br>(0.2×) | 4.57<br>(0.3×) | 5.67<br>(0.2×) | 7.69<br>(0.2×) |
 
 #### SPSS
 all times in seconds (speedup relative to pandas in parenthesis below each)
 | Library | Full File | Subset: True | Filter: True | Subset: True, Filter: True |
 |---------|------------------------------|-----------------------------|-----------------------------|----------------------------|
-| polars_readstat | 1.09<br>(62.5×) | 0.15<br>(3.9×) | 1.10<br>(62.4×) | 0.15<br>(3.9×) |
-| pandas | 68.12 | 0.59 | 68.67 | 0.59 |
-| pyreadstat | 3.06<br>(22.3×) | 1.15<br>(0.5×) | 7.09<br>(9.7×) | 1.23<br>(0.5×) |
+| polars_readstat | 1.29<br>(66.0×) | 0.17<br>(3.8×) | 1.03<br>(83.2×) | 0.17<br>(3.8×) |
+| pandas | 85.08 | 0.64 | 85.66 | 0.64 |
+| pyreadstat (May 14 run) | 3.06<br>(22.3×) | 1.15<br>(0.5×) | 7.09<br>(9.7×) | 1.23<br>(0.5×) |
 
 #### zsav
 all times in seconds (speedup relative to pandas in parenthesis below each)
 | Library | Full File | Subset: True | Filter: True | Subset: True, Filter: True |
 |---------|------------------------------|-----------------------------|-----------------------------|----------------------------|
-| polars_readstat | 3.97<br>(5.9×) | 1.04<br>(2.1×) | 4.77<br>(4.7×) | 1.15<br>(2.0×) |
-| pandas | 23.47 | 2.20 | 22.40 | 2.29 |
+| polars_readstat | 4.49<br>(5.3×) | 1.11<br>(2.2×) | 4.68<br>(5.2×) | 1.09<br>(2.3×) |
+| pandas | 23.81 | 2.49 | 24.25 | 2.51 |
 
 Detailed benchmark notes and dataset descriptions are in `BENCHMARKS.md`.
 
