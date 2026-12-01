@@ -84,7 +84,8 @@ if __name__ == "__main__":
         exclude_engines = fix.get("exclude_engines", [])
 
         engines = [
-            e for e in ["polars_readstat", "pandas"]#, "pyreadstat"]
+            # BENCH_ENGINES=pandas,pyreadstat limits the run to those engines.
+            e for e in os.environ.get("BENCH_ENGINES", "polars_readstat,pandas,pyreadstat").split(",")
             if e not in exclude_engines
         ]
 
@@ -140,8 +141,20 @@ if __name__ == "__main__":
         read_multithreaded_test(fmt, subset_columns=False, filter_rows=True)
         read_multithreaded_test(fmt, subset_columns=True,  filter_rows=True)
 
+    # `python test/benchmark.py stata zsav` runs just those formats.
+    if len(sys.argv) > 1:
+        for fmt in sys.argv[1:]:
+            test(fmt)
+            gc.collect()
+        sys.exit(0)
+
     test("sas7bdat")
+    # gc.collect()
     # test("stata")
+    # gc.collect()
     # test("spss")
+    # gc.collect()
     # test("zsav")
+    # gc.collect()
     # test("xpt")
+    # gc.collect()
