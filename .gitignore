@@ -5,8 +5,7 @@
 .claude/settings.json
 # target
 /target/
-# cargo
-Cargo.lock
+# cargo (Cargo.lock is committed for reproducible builds)
 
 *~
 *.o
