@@ -28,7 +28,8 @@ python-packages = ["polars_readstat"]
 features = ["python"]
 include = [
   { path = "polars_readstat/**/*.py", format = "wheel" },
-  { path = "polars_readstat/py.typed", format = "wheel" }
+  { path = "polars_readstat/py.typed", format = "wheel" },
+  { path = "LICENSE", format = "sdist" }
 ]
 
 [dependency-groups]

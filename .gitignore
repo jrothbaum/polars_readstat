@@ -6,6 +6,8 @@
 # target
 /target/
 # cargo (Cargo.lock is committed for reproducible builds)
+# the workspace lock at the root is the one cargo uses
+crates/polars_readstat_rs/Cargo.lock
 
 *~
 *.o
