@@ -2488,7 +2488,7 @@ dependencies = [
 
 [[package]]
 name = "polars-readstat-rs"
-version = "0.27.1"
+version = "0.27.2"
 dependencies = [
  "byteorder",
  "chrono",
@@ -2670,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "polars_readstat_bindings"
-version = "0.27.1"
+version = "0.27.2"
 dependencies = [
  "log",
  "num_cpus",
