@@ -7,12 +7,8 @@ package:
   version: ${{ version }}
 
 source:
-  # Local testing: build from this checkout. rattler-build honors .gitignore,
-  # so target/, .venv/ and built *.so files are skipped.
-  path: ../
-  # For conda-forge, replace with the published sdist:
-  # url: https://pypi.org/packages/source/${{ name[0] }}/${{ name }}/${{ name | replace("-", "_") }}-${{ version }}.tar.gz
-  # sha256: <sha256 of the sdist>
+  url: https://pypi.org/packages/source/${{ name[0] }}/${{ name }}/${{ name | replace("-", "_") }}-${{ version }}.tar.gz
+  sha256: 8ca4647906cc117e19e3f940b25992b280fc0511c9e52a18d08aeac40296b1ba
 
 build:
   number: 0
@@ -36,7 +32,7 @@ requirements:
     - pip
     - maturin >=1,<2
   run:
-    - python >=3.9
+    - python
     - polars >=1.28.1
 
 tests:
